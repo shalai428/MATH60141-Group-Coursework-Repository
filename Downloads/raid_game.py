@@ -7,12 +7,12 @@ and +1 otherwise (zero-sum).
 
 With M = A + I (A = adjacency matrix), Theorem 1 says the equilibrium comes
 from the two linear programs
-    attacker:  maximise sum_i x_i  s.t.  M x <= 1, x >= 0
-    defender:  minimise sum_i y_i  s.t.  M y >= 1, y >= 0
+    attacker:  maximise sum_i z_i  s.t.  M z <= 1, z >= 0
+    defender:  minimise sum_i w_i  s.t.  M w >= 1, w >= 0
 which have a common optimal value gamma_f (the fractional domination number).
 Then
-    p = x' / gamma_f   is a max-min strategy for the attacker,
-    q = y' / gamma_f   is a min-max strategy for the defender,
+    p = z' / gamma_f   is a max-min strategy for the attacker,
+    q = w' / gamma_f   is a min-max strategy for the defender,
     v = 1 - 2/gamma_f  is the value of the game to the attacker.
 
 Both LPs are solved with the HiGHS interior-point method (method="highs-ipm"),
@@ -31,7 +31,7 @@ def solve_raid_game(A, method="highs-ipm", tol=TOL):
     """Solve the raid game on the graph with n x n symmetric 0/1 adjacency matrix A.
 
     Returns a dict with gamma_f, the value v to the attacker, the strategies
-    p (attacker) and q (defender), the raw LP solutions x and y, and solver
+    p (attacker) and q (defender), the raw LP solutions z and w, and solver
     iteration counts.
     """
     A = sp.csr_matrix(A, dtype=float)
@@ -39,28 +39,28 @@ def solve_raid_game(A, method="highs-ipm", tol=TOL):
     M = A + sp.identity(n, format="csr")    # M = A + I, sparse: n + 2m nonzeros
     ones = np.ones(n)
 
-    # Attacker's LP: maximise sum x  <=>  minimise -sum x,  s.t.  M x <= 1, x >= 0.
+    # Attacker's LP: maximise sum z  <=>  minimise -sum z,  s.t.  M z <= 1, z >= 0.
     att = linprog(c=-ones, A_ub=M, b_ub=ones, bounds=(0, None), method=method)
-    # Defender's LP: minimise sum y,  s.t.  M y >= 1  written as  -M y <= -1,  y >= 0.
+    # Defender's LP: minimise sum w,  s.t.  M w >= 1  written as  -M w <= -1,  w >= 0.
     dfd = linprog(c=ones, A_ub=-M, b_ub=-ones, bounds=(0, None), method=method)
     if att.status != 0 or dfd.status != 0:
         raise RuntimeError(f"LP failed: {att.message} / {dfd.message}")
 
-    x, y = att.x, dfd.x
+    z, w = att.x, dfd.x
 
     # Certificate of optimality (Theorem 1(i)): both feasible, equal objectives.
-    assert (M @ x <= 1 + tol).all(), "x infeasible: M x <= 1 violated"
-    assert (M @ y >= 1 - tol).all(), "y infeasible: M y >= 1 violated"
-    assert abs(x.sum() - y.sum()) < tol * max(1.0, y.sum()), "optimal values differ"
+    assert (M @ z <= 1 + tol).all(), "z infeasible: M z <= 1 violated"
+    assert (M @ w >= 1 - tol).all(), "w infeasible: M w >= 1 violated"
+    assert abs(z.sum() - w.sum()) < tol * max(1.0, w.sum()), "optimal values differ"
 
-    gamma_f = y.sum()
+    gamma_f = w.sum()
     return {
         "gamma_f": gamma_f,
         "v": 1 - 2 / gamma_f,            # value of the game to the attacker
-        "p": x / gamma_f,                # attacker's max-min strategy
-        "q": y / gamma_f,                # defender's min-max strategy
-        "x": x,
-        "y": y,
+        "p": z / gamma_f,                # attacker's max-min strategy
+        "q": w / gamma_f,                # defender's min-max strategy
+        "z": z,
+        "w": w,
         "iterations": (att.nit, dfd.nit),
     }
 
@@ -106,3 +106,25 @@ if __name__ == "__main__":
         print(f"{'':<16} attacker p = {np.round(r['p'], 3) + 0.0}")
         print(f"{'':<16} defender q = {np.round(r['q'], 3) + 0.0}")
     print("All test cases passed.\n")
+
+    # ---- 2. Interior point vs simplex on a larger graph --------------------
+    n, prob = 2000, 0.005
+    G = nx.gnp_random_graph(n, prob, seed=1)
+    A = nx.to_scipy_sparse_array(G)
+    degrees = [d for _, d in G.degree()]
+    print(f"Random graph G({n}, {prob}): {G.number_of_edges()} edges, "
+          f"min degree {min(degrees)}, max degree {max(degrees)}")
+    print("-" * 60)
+    print(f"{'method':<28}{'gamma_f':>12}{'iterations (att, def)':>24}{'time':>9}")
+    for method, label in [("highs-ipm", "interior point (highs-ipm)"),
+                          ("highs-ds", "dual simplex (highs-ds)")]:
+        start = time.perf_counter()
+        r = solve_raid_game(A, method=method)
+        elapsed = time.perf_counter() - start
+        check_strategies(A, r["p"], r["q"], r["gamma_f"])
+        print(f"{label:<28}{r['gamma_f']:>12.4f}{str(r['iterations']):>24}{elapsed:>8.2f}s")
+    # Bounds n/(Delta+1) <= gamma_f <= n/(delta+1), using the last r (both methods agree).
+    lo, hi = n / (max(degrees) + 1), n / (min(degrees) + 1)
+    assert lo - TOL <= r["gamma_f"] <= hi + TOL
+    print(f"Degree bounds: {lo:.2f} <= gamma_f <= {hi:.2f}  (satisfied)")
+    print("Timings are illustrative and depend on the machine.")
